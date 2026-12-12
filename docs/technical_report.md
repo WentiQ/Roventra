@@ -203,7 +203,21 @@ All five architectural layers are covered by automated regression tests executed
 
 ---
 
-## 7. Known Limitations & Next Engineering Steps
+## 7. Real-World Applications & Experimental Extensions
+
+Because `FailureBrainMemory` operates on generic $n$-dimensional failure feature vectors and outputs continuous generalized recovery parameters in ~22 ms on CPU, the same architecture extends beyond static 2D corners and mazes to:
+
+1. **AMR Fleet Stuck-State Recovery (Teleoperation Reduction):** Capturing human teleoperator rescues in warehouses, hospitals, and delivery corridors so one rescue teaches the entire fleet to handle similar edge cases autonomously.
+2. **GPS-Denied & Unmapped Field Exploration:** Underground mining, disaster rubble search-and-rescue, caves, and agriculture where global maps are absent or continuously changing.
+3. **Hardware Degradation & Slippery-Terrain Adaptation:** Detecting command-vs-motion mismatch (wheel drag, ice/mud slip, partial LiDAR dropout) and generalizing compensating motor offsets $(\Delta v, \Delta \omega)$.
+4. **Dynamic Crowd / Moving-Obstacle Evasion:** Augmenting failure signatures with closing speeds and bearings of moving agents to generalize yield/sidestep recovery.
+5. **Energy-Constrained Survival & Foraging:** Coupling internal state (battery SOC, drain rate) with external local perception for autonomous return-to-charge recovery.
+6. **Robotic Arm Manipulation Recovery:** Mapping force/torque spikes and grasp-slip vectors to operator-taught micro-recovery trajectories.
+7. **Non-Robotics Self-Healing Systems:** Applying the unchanged Failure-DAG engine to server/cloud incident auto-remediation or smart-microgrid fault control where human-resolved incidents become generalizable recovery nodes.
+
+---
+
+## 8. Known Limitations & Next Engineering Steps
 
 1. **Multi-Step Sequence Generalization:** Currently each `FailureSolutionNode` stores a single generalized `(v, w)` command. Extending solutions to short 2–3 step action primitives (e.g., `[rotate_to_clear, advance]`) will improve brain-only escape rates in tight `7x5` mazes where a single constant velocity command cannot clear an L-turn.
 2. **DAG Edge Pruning / Capacity Control:** Pairwise cliques over Top-5 + connected subgraphs grow rapidly (`139` nodes → `7,381` edges). Introducing a minimum edge-strength threshold (e.g., prune edges with `strength < 0.65`) or capped neighbor fan-out (`top-k` strongest edges per node) will keep graph density sparse and retrieval `O(k)` as node counts scale past 1,000.
