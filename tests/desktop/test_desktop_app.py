@@ -66,6 +66,22 @@ def test_control_centre_window_headless_step_and_update_banner(
 
     monkeypatch.setattr(app_mod, "get_brain_path", lambda: tmp_path / "brain.json")
 
+    # Pre-populate a saved brain with real FailureSignature nodes so Brain3DWidget renders non-empty DAG
+    from roventra.cognition.failure_memory import FailureSignature
+    from roventra.cognition.persistence import save_brain_state
+    from roventra.cognition.qraezev import QraezevBrain
+    from roventra.core.memory import ActionRecord, OutcomeRecord
+
+    seed_brain = QraezevBrain()
+    sig = FailureSignature(0.4, 1.5, 0.6, 0.5, "move_forward")
+    act = ActionRecord("turn_left", 0.0, 1.5, 0.4)
+    out = OutcomeRecord(False, 0.5, 1.8, 0.6)
+    n1 = seed_brain.failure_memory.record_solved_failure(sig, act, out, source="human", timestamp=1.0)
+    seed_brain.failure_memory.record_solved_failure(
+        sig, act, out, source="brain", helper_node_ids=(n1.node_id,), timestamp=2.0
+    )
+    save_brain_state(seed_brain, tmp_path / "brain.json")
+
     qt_app = QApplication.instance() or QApplication([])
     win = app_mod.RoventraControlCentre()
     try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -148,19 +149,8 @@ class Brain3DWidget(QWidget):
         node_dicts = [
             {
                 "node_id": n.node_id,
-                "failure": {
-                    "front_clearance": n.failure.front_clearance,
-                    "left_clearance": n.failure.left_clearance,
-                    "right_clearance": n.failure.right_clearance,
-                    "min_clearance": n.failure.min_clearance,
-                    "obstacle_density": n.failure.obstacle_density,
-                },
-                "solution": {
-                    "linear_speed": n.solution.linear_speed,
-                    "angular_speed": n.solution.angular_speed,
-                    "clearance_after": n.solution.clearance_after,
-                    "progress_score": n.solution.progress_score,
-                },
+                "failure": asdict(n.failure),
+                "solution": asdict(n.solution),
             }
             for n in nodes
         ]
