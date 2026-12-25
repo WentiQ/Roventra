@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSlider,
+    QSpinBox,
     QSplitter,
     QTabWidget,
     QTextEdit,
@@ -34,11 +35,16 @@ from PySide6.QtWidgets import (
 
 from roventra import __version__
 from roventra.agents.qraezev_agent import AgentStepReport, QraezevAgent
-from roventra.cognition.persistence import load_brain_state, save_brain_state
+from roventra.cognition.persistence import (
+    archive_brain_snapshot,
+    load_brain_state,
+    save_brain_state,
+)
 from roventra.cognition.qraezev import QraezevBrain
 from roventra.desktop.assets import get_brain_path, get_icon_path
 from roventra.desktop.brain_widget import Brain3DWidget
 from roventra.desktop.fpv_widget import RobotVisionWidget
+from roventra.desktop.living_brain import FullScreenLivingBrainWindow, LivingBrainCanvas
 from roventra.desktop.sim_canvas import SimulationCanvas
 from roventra.desktop.telemetry_widget import TelemetryChartsWidget
 from roventra.desktop.updater import (
@@ -252,8 +258,10 @@ class RoventraControlCentre(QMainWindow):
 
         # Persistent brain state
         self.brain_path = get_brain_path()
+        self.archive_path = self.brain_path.parent / "qraezev_brain_archive.jsonl"
         self.brain = QraezevBrain()
         loaded = load_brain_state(self.brain, self.brain_path)
+        self._fullscreen_brain: FullScreenLivingBrainWindow | None = None
 
         # Simulation state
         self.running = False
@@ -321,6 +329,11 @@ class RoventraControlCentre(QMainWindow):
         self.state_pill.setMinimumWidth(145)
         self._set_state_pill("PAUSED")
         header.addWidget(self.state_pill)
+
+        self.btn_fullscreen_brain = QPushButton("Full-Screen Living Brain (F11)")
+        self.btn_fullscreen_brain.setObjectName("PrimaryBtn")
+        self.btn_fullscreen_brain.clicked.connect(self.open_fullscreen_living_brain)
+        header.addWidget(self.btn_fullscreen_brain)
 
         self.btn_check_update = QPushButton("Check Updates")
         self.btn_check_update.clicked.connect(lambda: self.trigger_update_check(silent_if_latest=False))
@@ -451,7 +464,26 @@ class RoventraControlCentre(QMainWindow):
 
         # Brain & Desktop Controls
         ctrl_lay.addSpacing(4)
-        ctrl_lay.addWidget(self._section_label("QRAEZEV BRAIN & APP"))
+        ctrl_lay.addWidget(self._section_label("BRAIN CONSOLIDATION & APP"))
+
+        lim_row = QHBoxLayout()
+        lim_lbl = QLabel("Edge Limit:")
+        lim_lbl.setStyleSheet("color: #cbd5e1; font-size: 11px;")
+        lim_row.addWidget(lim_lbl)
+        self.edge_limit_spin = QSpinBox()
+        self.edge_limit_spin.setRange(100, 100000)
+        self.edge_limit_spin.setSingleStep(500)
+        self.edge_limit_spin.setValue(10000)
+        self.edge_limit_spin.setStyleSheet(
+            "background-color: #1e293b; color: #f8fafc; border: 1px solid #334155; border-radius: 4px; padding: 3px;"
+        )
+        lim_row.addWidget(self.edge_limit_spin)
+        ctrl_lay.addLayout(lim_row)
+
+        btn_consolidate = QPushButton("Consolidate Brain Now")
+        btn_consolidate.clicked.connect(lambda: self._run_consolidation(manual=True))
+        ctrl_lay.addWidget(btn_consolidate)
+
         btn_save_brain = QPushButton("Save Brain Now")
         btn_save_brain.clicked.connect(self._save_brain_manual)
         ctrl_lay.addWidget(btn_save_brain)
@@ -478,12 +510,14 @@ class RoventraControlCentre(QMainWindow):
         center_split.addWidget(self.sim_canvas)
 
         self.right_tabs = QTabWidget()
+        self.living_brain_tab = LivingBrainCanvas()
         self.fpv_widget = RobotVisionWidget()
         self.brain_widget = Brain3DWidget()
         self.telemetry_widget = TelemetryChartsWidget()
+        self.right_tabs.addTab(self.living_brain_tab, "Living Brain (60 FPS)")
         self.right_tabs.addTab(self.fpv_widget, "Robot Vision (FPV)")
-        self.right_tabs.addTab(self.brain_widget, "3D Qraezev Brain")
-        self.right_tabs.addTab(self.telemetry_widget, "Live Telemetry Graphs")
+        self.right_tabs.addTab(self.brain_widget, "3D Plot (PCA/Cube)")
+        self.right_tabs.addTab(self.telemetry_widget, "Live Telemetry")
         center_split.addWidget(self.right_tabs)
         center_split.setSizes([640, 560])
 
@@ -621,6 +655,9 @@ class RoventraControlCentre(QMainWindow):
         )
         self._refresh_kpis(0.0)
         self.brain_widget.update_from_brain(self.brain, force=True)
+        self.living_brain_tab.sync_brain(self.brain)
+        if self._fullscreen_brain is not None and self._fullscreen_brain.isVisible():
+            self._fullscreen_brain.canvas.sync_brain(self.brain)
         self._log(f"Environment loaded: {self.env_combo.currentText()}")
 
     def _toggle_running(self) -> None:
@@ -744,6 +781,19 @@ class RoventraControlCentre(QMainWindow):
         )
         self.brain_widget.update_from_brain(self.brain)
 
+        # Feed real-time THINKING signal flow & neuron sync to Living Brain canvases
+        is_thinking = state == "THINKING"
+        helpers = getattr(self.agent, "_brain_helpers", ())
+        self.living_brain_tab.set_thinking(is_thinking, helpers)
+        self.living_brain_tab.sync_brain(self.brain)
+        if self._fullscreen_brain is not None and self._fullscreen_brain.isVisible():
+            self._fullscreen_brain.canvas.set_thinking(is_thinking, helpers)
+            self._fullscreen_brain.canvas.sync_brain(self.brain)
+
+        # Auto-consolidate whenever DAG edges reach the user-configured edge limit
+        if len(self.brain.failure_memory.edges) >= self.edge_limit_spin.value():
+            self._run_consolidation(manual=False)
+
         if rep.step_index % 5 == 0:
             save_brain_state(self.brain, self.brain_path)
 
@@ -769,6 +819,41 @@ class RoventraControlCentre(QMainWindow):
         self.kpi_dist.set_value(f"{self.total_distance:.1f} m")
         self.kpi_lat.set_value(f"{latency_ms:.1f} ms")
         self.kpi_places.set_value(f"{places} / {self.total_collisions}")
+
+    def open_fullscreen_living_brain(self) -> None:
+        """Open the 60 FPS Living Brain stretched edge-to-edge in full-screen mode."""
+        if self._fullscreen_brain is None:
+            self._fullscreen_brain = FullScreenLivingBrainWindow(
+                on_consolidate_cb=lambda: self._run_consolidation(manual=True)
+            )
+        self._fullscreen_brain.canvas.sync_brain(self.brain)
+        self._fullscreen_brain.showFullScreen()
+        self._fullscreen_brain.raise_()
+
+    def _run_consolidation(self, manual: bool = False) -> None:
+        """Archive old raw brain, generalize clusters into meta-neurons, rewire edges, and play FX."""
+        limit = self.edge_limit_spin.value()
+        if len(self.brain.failure_memory.nodes) < 4:
+            if manual:
+                self._log("Consolidation skipped: need at least 4 failure nodes.")
+            return
+        archive_brain_snapshot(self.brain, self.archive_path)
+        event = self.brain.failure_memory.consolidate(edge_limit=limit)
+        if event is None:
+            if manual:
+                self._log("Consolidation skipped: no mergeable connected clusters found.")
+            return
+        save_brain_state(self.brain, self.brain_path)
+        self.brain_widget.update_from_brain(self.brain, force=True)
+        self.living_brain_tab.trigger_consolidation_fx(event, self.brain)
+        if self._fullscreen_brain is not None and self._fullscreen_brain.isVisible():
+            self._fullscreen_brain.canvas.trigger_consolidation_fx(event, self.brain)
+        self._refresh_kpis(0.0)
+        trigger_lbl = "Manual" if manual else f"Auto (limit {limit:,})"
+        self._log(
+            f"{trigger_lbl} Consolidation: {event.nodes_before}→{event.nodes_after} neurons, "
+            f"{event.edges_before:,}→{event.edges_after:,} edges (archived to {self.archive_path.name})."
+        )
 
     def _save_brain_manual(self) -> None:
         save_brain_state(self.brain, self.brain_path)
@@ -884,6 +969,9 @@ class RoventraControlCentre(QMainWindow):
     # ---------------- Keyboard & Window Lifecycle ----------------
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_F11:
+            self.open_fullscreen_living_brain()
+            return
         if event.key() == Qt.Key.Key_Space:
             self._toggle_running()
             return
@@ -897,6 +985,8 @@ class RoventraControlCentre(QMainWindow):
     def closeEvent(self, event) -> None:
         self.sim_timer.stop()
         self.fpv_widget._dock_back()
+        if self._fullscreen_brain is not None:
+            self._fullscreen_brain.close()
         save_brain_state(self.brain, self.brain_path)
         super().closeEvent(event)
 

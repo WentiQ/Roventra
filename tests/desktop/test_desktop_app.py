@@ -101,11 +101,16 @@ def test_control_centre_window_headless_step_and_update_banner(
         assert win.update_banner.isHidden() is False
         assert "1.1.0" in win.lbl_update_msg.text()
 
-        # Verify First-Person Robot Vision (FPV) tab is present and renders cleanly
-        assert win.right_tabs.tabText(0) == "Robot Vision (FPV)"
+        # Verify Living Brain (60 FPS) and First-Person Robot Vision (FPV) tabs render cleanly
+        assert win.right_tabs.tabText(0) == "Living Brain (60 FPS)"
+        assert win.right_tabs.tabText(1) == "Robot Vision (FPV)"
         assert win.fpv_widget.fpv_canvas.scan is not None
-        pix = win.fpv_widget.fpv_canvas.grab()
-        assert pix.width() > 0 and pix.height() > 0
+        pix_fpv = win.fpv_widget.fpv_canvas.grab()
+        assert pix_fpv.width() > 0 and pix_fpv.height() > 0
+
+        win.living_brain_tab.set_thinking(True)
+        pix_brain = win.living_brain_tab.grab()
+        assert pix_brain.width() > 0 and pix_brain.height() > 0
     finally:
         win.close()
         qt_app.processEvents()

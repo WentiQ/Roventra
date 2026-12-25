@@ -65,6 +65,21 @@ class FailureSolutionNode:
     failure: FailureSignature
     solution: SolutionParameters
     timestamp: float
+    is_consolidated: bool = False
+    merged_count: int = 1
+
+
+@dataclass(frozen=True)
+class ConsolidationEvent:
+    """Summary of one brain consolidation pass (merging clusters & rewiring DAG edges)."""
+
+    vanished_node_ids: tuple[str, ...]
+    new_meta_node_ids: tuple[str, ...]
+    rewired_edges: tuple[tuple[str, str], ...]
+    nodes_before: int
+    nodes_after: int
+    edges_before: int
+    edges_after: int
 
 
 def extract_failure_signature(
@@ -322,6 +337,173 @@ class FailureBrainMemory:
                     self._upsert_dag_edge(involved[i], involved[j])
 
         return node
+
+    def consolidate(
+        self,
+        edge_limit: int = 10_000,
+        max_cluster_size: int = 5,
+    ) -> ConsolidationEvent | None:
+        """Compress strongly connected neuron clusters into generalized meta-neurons and rewire DAG edges."""
+        if len(self.nodes) < 4:
+            return None
+
+        nodes_before = len(self.nodes)
+        edges_before = len(self.edges)
+
+        # Build undirected weighted adjacency list
+        adj: dict[str, list[tuple[str, float]]] = {n.node_id: [] for n in self.nodes}
+        for e in self.edges.values():
+            if e.source_id in adj and e.target_id in adj:
+                adj[e.source_id].append((e.target_id, e.strength))
+                adj[e.target_id].append((e.source_id, e.strength))
+
+        # Rank nodes by connectivity degree (highest redundancy first)
+        ranked = sorted(self.nodes, key=lambda n: (-len(adj[n.node_id]), n.order_index))
+        assigned: set[str] = set()
+        clusters: list[list[FailureSolutionNode]] = []
+        keep_unmerged: list[FailureSolutionNode] = []
+
+        for seed in ranked:
+            if seed.node_id in assigned:
+                continue
+            # Pick strongest connected neighbors that share high failure+solution similarity
+            nbr_candidates = []
+            for nb_id, edge_w in adj[seed.node_id]:
+                if nb_id in assigned:
+                    continue
+                nb = self._nodes_by_id.get(nb_id)
+                if nb is not None:
+                    score = 0.55 * edge_w + 0.45 * connection_strength(seed, nb)
+                    nbr_candidates.append((score, nb))
+            nbr_candidates.sort(key=lambda item: -item[0])
+
+            if nbr_candidates:
+                group = [seed]
+                assigned.add(seed.node_id)
+                for _, nb in nbr_candidates[: max(1, max_cluster_size - 1)]:
+                    group.append(nb)
+                    assigned.add(nb.node_id)
+                clusters.append(group)
+            else:
+                assigned.add(seed.node_id)
+                keep_unmerged.append(seed)
+
+        if not clusters:
+            return None
+
+        old_to_new: dict[str, str] = {}
+        vanished_ids: list[str] = []
+        new_meta_ids: list[str] = []
+        next_nodes: list[FailureSolutionNode] = list(keep_unmerged)
+        for u in keep_unmerged:
+            old_to_new[u.node_id] = u.node_id
+
+        # Synthesize one generalized Meta-Neuron per cluster
+        for group in clusters:
+            total_w = sum(max(1, n.merged_count) for n in group)
+            avg_front = sum(n.failure.front_clearance * n.merged_count for n in group) / total_w
+            avg_left = sum(n.failure.left_clearance * n.merged_count for n in group) / total_w
+            avg_right = sum(n.failure.right_clearance * n.merged_count for n in group) / total_w
+            avg_min = sum(n.failure.min_obstacle_distance * n.merged_count for n in group) / total_w
+
+            avg_lin = sum(n.solution.linear_speed * n.merged_count for n in group) / total_w
+            avg_ang = sum(n.solution.angular_speed * n.merged_count for n in group) / total_w
+            avg_clr_after = sum(n.solution.clearance_after * n.merged_count for n in group) / total_w
+            avg_prog = sum(n.solution.progress_score * n.merged_count for n in group) / total_w
+
+            # Representative failed_action (most frequent in cluster)
+            act_counts: dict[str, int] = {}
+            for n in group:
+                act_counts[n.failure.failed_action] = act_counts.get(n.failure.failed_action, 0) + n.merged_count
+            rep_failed = max(act_counts.items(), key=lambda kv: kv[1])[0]
+
+            meta_id = f"meta-{self._next_id:04d}"
+            meta_order = min(n.order_index for n in group)
+            self._next_id += 1
+
+            meta_node = FailureSolutionNode(
+                node_id=meta_id,
+                order_index=meta_order,
+                failure=FailureSignature(
+                    front_clearance=avg_front,
+                    left_clearance=avg_left,
+                    right_clearance=avg_right,
+                    min_obstacle_distance=avg_min,
+                    failed_action=rep_failed,
+                ),
+                solution=SolutionParameters(
+                    action_name=classify_action_name(avg_lin, avg_ang),
+                    linear_speed=avg_lin,
+                    angular_speed=avg_ang,
+                    source="brain",
+                    clearance_after=avg_clr_after,
+                    progress_score=avg_prog,
+                ),
+                timestamp=max(n.timestamp for n in group),
+                is_consolidated=True,
+                merged_count=total_w,
+            )
+            next_nodes.append(meta_node)
+            new_meta_ids.append(meta_id)
+            for n in group:
+                old_to_new[n.node_id] = meta_id
+                vanished_ids.append(n.node_id)
+
+        # Ensure unique strictly increasing order_index values for DAG acyclicity
+        next_nodes.sort(key=lambda n: (n.order_index, n.node_id))
+        reindexed_nodes: list[FailureSolutionNode] = []
+        new_by_id: dict[str, FailureSolutionNode] = {}
+        for idx, n in enumerate(next_nodes, start=1):
+            fixed = FailureSolutionNode(
+                node_id=n.node_id,
+                order_index=idx,
+                failure=n.failure,
+                solution=n.solution,
+                timestamp=n.timestamp,
+                is_consolidated=n.is_consolidated,
+                merged_count=n.merged_count,
+            )
+            reindexed_nodes.append(fixed)
+            new_by_id[fixed.node_id] = fixed
+
+        # Rewire all external edges across newly generalized meta-neurons (strictly acyclic)
+        rewired_buckets: dict[tuple[str, str], list[float]] = {}
+        for e in self.edges.values():
+            mu = old_to_new.get(e.source_id)
+            mv = old_to_new.get(e.target_id)
+            if not mu or not mv or mu == mv:
+                continue
+            na, nb = new_by_id[mu], new_by_id[mv]
+            src, dst = (na, nb) if na.order_index < nb.order_index else (nb, na)
+            rewired_buckets.setdefault((src.node_id, dst.node_id), []).append(e.strength)
+
+        new_edges: dict[tuple[str, str], FailureEdge] = {}
+        for (src_id, dst_id), strengths in rewired_buckets.items():
+            # Blend historical strength with fresh meta-neuron similarity
+            hist_w = float(np.mean(strengths))
+            sim_w = connection_strength(new_by_id[src_id], new_by_id[dst_id])
+            w = max(0.05, min(1.0, 0.55 * hist_w + 0.45 * sim_w))
+            new_edges[(src_id, dst_id)] = FailureEdge(source_id=src_id, target_id=dst_id, strength=w)
+
+        # If edge count still exceeds user-configured edge_limit, keep strongest edges up to edge_limit
+        if edge_limit > 0 and len(new_edges) > edge_limit:
+            top_edges = sorted(new_edges.values(), key=lambda e: -e.strength)[:edge_limit]
+            new_edges = {(e.source_id, e.target_id): e for e in top_edges}
+
+        self.nodes = reindexed_nodes
+        self._nodes_by_id = new_by_id
+        self.edges = new_edges
+        self._next_id = max(self._next_id, len(reindexed_nodes) + 1)
+
+        return ConsolidationEvent(
+            vanished_node_ids=tuple(vanished_ids),
+            new_meta_node_ids=tuple(new_meta_ids),
+            rewired_edges=tuple(new_edges.keys()),
+            nodes_before=nodes_before,
+            nodes_after=len(self.nodes),
+            edges_before=edges_before,
+            edges_after=len(self.edges),
+        )
 
     def clear(self) -> None:
         """Clear all stored failure nodes and DAG edges."""

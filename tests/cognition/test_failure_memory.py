@@ -186,3 +186,49 @@ def test_continuous_unchanged_position_counts_as_single_failure() -> None:
         agent2.teach_step(0.2, 5.0 + j * 0.2, speed, 0.0, exec_m2)
 
     assert len(agent2.brain.failure_memory.nodes) == 1
+
+
+def test_brain_consolidation_merges_clusters_rewires_dag_and_archives(tmp_path) -> None:
+    """consolidate() should compress clusters into meta-neurons, rewire DAG acyclically, and archive old data."""
+    from roventra.cognition.persistence import archive_brain_snapshot
+    from roventra.cognition.qraezev import QraezevBrain
+
+    brain = QraezevBrain()
+    mem = brain.failure_memory
+    act = ActionRecord("turn_left_arc", 0.5, 1.2, 0.4)
+    out = OutcomeRecord(False, 0.6, 2.0, 0.8)
+
+    created_ids: list[str] = []
+    for i in range(12):
+        sig = FailureSignature(0.35 + 0.02 * i, 1.8, 0.5, 0.3, "move_forward")
+        node = mem.record_solved_failure(
+            sig,
+            act,
+            out,
+            source="brain" if i > 0 else "human",
+            helper_node_ids=tuple(created_ids[-5:]),
+            timestamp=float(i),
+        )
+        created_ids.append(node.node_id)
+
+    nodes_before = len(mem.nodes)
+    edges_before = len(mem.edges)
+    assert nodes_before == 12
+    assert edges_before >= 25
+
+    archive_file = tmp_path / "archive.jsonl"
+    archive_brain_snapshot(brain, archive_file)
+    assert archive_file.exists() and archive_file.stat().st_size > 100
+
+    event = mem.consolidate(edge_limit=10, max_cluster_size=4)
+    assert event is not None
+    assert event.nodes_after < nodes_before
+    assert event.edges_after <= 10
+    assert any(n.is_consolidated and n.merged_count >= 2 for n in mem.nodes)
+    assert len(event.vanished_node_ids) > 0
+    assert len(event.new_meta_node_ids) > 0
+
+    # Strict DAG acyclicity preserved after rewiring
+    order_map = {n.node_id: n.order_index for n in mem.nodes}
+    for e in mem.all_edges():
+        assert order_map[e.source_id] < order_map[e.target_id]

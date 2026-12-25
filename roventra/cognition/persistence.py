@@ -36,6 +36,8 @@ def save_brain_state(brain: QraezevBrain, path: Path) -> Path:
             "failure": asdict(node.failure),
             "solution": asdict(node.solution),
             "timestamp": node.timestamp,
+            "is_consolidated": node.is_consolidated,
+            "merged_count": node.merged_count,
         }
         for node in brain.failure_memory.nodes
     ]
@@ -137,6 +139,8 @@ def load_brain_state(brain: QraezevBrain, path: Path) -> bool:
                 progress_score=float(s["progress_score"]),
             ),
             timestamp=float(entry.get("timestamp", 0.0)),
+            is_consolidated=bool(entry.get("is_consolidated", False)),
+            merged_count=int(entry.get("merged_count", 1)),
         )
         brain.failure_memory.nodes.append(node)
         brain.failure_memory._nodes_by_id[nid] = node
@@ -152,3 +156,32 @@ def load_brain_state(brain: QraezevBrain, path: Path) -> bool:
 
     brain.failure_memory._next_id = max_num + 1
     return True
+
+
+def archive_brain_snapshot(brain: QraezevBrain, archive_path: Path) -> Path:
+    """Append the full pre-consolidation brain state to a JSONL archive before compressing."""
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "archived_at": time.time(),
+        "node_count": len(brain.failure_memory.nodes),
+        "edge_count": len(brain.failure_memory.edges),
+        "failure_nodes": [
+            {
+                "node_id": n.node_id,
+                "order_index": n.order_index,
+                "failure": asdict(n.failure),
+                "solution": asdict(n.solution),
+                "timestamp": n.timestamp,
+                "is_consolidated": n.is_consolidated,
+                "merged_count": n.merged_count,
+            }
+            for n in brain.failure_memory.nodes
+        ],
+        "failure_edges": [
+            {"source_id": e.source_id, "target_id": e.target_id, "strength": e.strength}
+            for e in brain.failure_memory.all_edges()
+        ],
+    }
+    with archive_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record) + "\n")
+    return archive_path
