@@ -29,6 +29,7 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+*.spec
 
 # Operating system
 .DS_Store
