@@ -18,7 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from roventra.brain_plot import _node_parameter_vector, project_nd_to_3d
+from roventra.brain_plot import compute_even_random_cube_layout
 from roventra.cognition.failure_memory import ConsolidationEvent, FailureSolutionNode
 from roventra.cognition.qraezev import QraezevBrain
 
@@ -97,6 +97,7 @@ class LivingBrainCanvas(QWidget):
 
         self._nodes: dict[str, FailureSolutionNode] = {}
         self._base_pos: dict[str, np.ndarray] = {}
+        self._spread_state: dict = {}
         self._phases: dict[str, tuple[float, float, float]] = {}
         self._edges: list[tuple[str, str, float]] = []
 
@@ -137,21 +138,15 @@ class LivingBrainCanvas(QWidget):
         cur_ids = set(new_nodes.keys())
         added_ids = cur_ids - prev_ids
 
-        # Compute smooth 3D coordinates for all live nodes
+        # Spread all live nodes evenly across the full 3D space (shifted Halton cube)
         if new_nodes:
             ordered = list(new_nodes.values())
-            node_dicts = [
-                {
-                    "node_id": n.node_id,
-                    "failure": asdict(n.failure),
-                    "solution": asdict(n.solution),
-                }
-                for n in ordered
-            ]
-            vecs = [_node_parameter_vector(d) for d in node_dicts]
-            pts = project_nd_to_3d(vecs, bound=0.92)
-            for n, p in zip(ordered, pts):
-                self._base_pos[n.node_id] = np.array(p, dtype=np.float64)
+            node_dicts = [{"node_id": n.node_id} for n in ordered]
+            spread_coords = compute_even_random_cube_layout(
+                node_dicts, layout_state=self._spread_state, bound=0.96
+            )
+            for n in ordered:
+                self._base_pos[n.node_id] = np.array(spread_coords[n.node_id], dtype=np.float64)
                 if n.node_id not in self._phases:
                     self._phases[n.node_id] = (
                         self._rng.uniform(0.0, 2.0 * math.pi),
@@ -288,11 +283,11 @@ class LivingBrainCanvas(QWidget):
         y2 = p3[1] * cp - z1 * sp
         z2 = p3[1] * sp + z1 * cp
 
-        cam_dist = 3.0 / self._zoom
+        cam_dist = 2.8 / self._zoom
         persp = cam_dist / max(0.45, cam_dist + z2)
-        # Stretch naturally across the full screen width & height
-        sx = w * 0.5 + x1 * (w * 0.44) * persp
-        sy = h * 0.5 - y2 * (h * 0.44) * persp
+        # Stretch fully edge-to-edge across screen width & height
+        sx = w * 0.5 + x1 * (w * 0.49) * persp
+        sy = h * 0.5 - y2 * (h * 0.48) * persp
         return sx, sy, persp
 
     def _floating_pos(self, nid: str) -> np.ndarray:
